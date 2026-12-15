@@ -1,0 +1,1185 @@
+"use strict";
+
+// --- UTILIDADES GRAFICAS Y GEOMETRICAS ---
+function clampAlpha(a) {
+    return a < 0 ? 0 : (a > 255 ? 255 : Math.round(a));
+}
+
+function rgba(r, g, b, a255) {
+    return `rgba(${r},${g},${b},${(clampAlpha(a255) / 255).toFixed(3)})`;
+}
+
+function randInt(min, maxExclusive) {
+    return min + Math.floor(Math.random() * Math.max(1, maxExclusive - min));
+}
+
+function rectsIntersect(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function pointInRect(px, py, r) {
+    return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+
+function fillEllipse(ctx, x, y, w, h, color) {
+    if (w <= 0 || h <= 0) return;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+}
+
+function strokeEllipse(ctx, x, y, w, h, color, lw = 1) {
+    if (w <= 0 || h <= 0) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+}
+
+function strokeArc(ctx, x, y, w, h, startDeg, sweepDeg, color, lw = 2) {
+    if (w <= 0 || h <= 0) return;
+    const rad = Math.PI / 180;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, startDeg * rad, (startDeg + sweepDeg) * rad);
+    ctx.stroke();
+}
+
+function drawLine(ctx, x1, y1, x2, y2, color, lw = 2) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+}
+
+function fillRect(ctx, x, y, w, h, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+
+function strokeRect(ctx, x, y, w, h, color, lw = 2) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
+}
+
+// =========================================================
+// JUGADOR (84x96 + 5 escudos x 2 golpes + Blaster 4 dirs)
+// =========================================================
+class Jugador {
+    constructor(x, y, anchoFrame, altoFrame) {
+        this.MAX_ESCUDOS = 5;
+        this.RESISTENCIA_POR_ESCUDO = 2;
+        this.MAX_CARGAS_ESCUDO = 10;
+
+        this.x = x; this.y = y;
+        this.anchoFrame = anchoFrame; this.altoFrame = altoFrame;
+        this.ancho = 84; this.alto = 96;
+        this.velocidad = 8.8;
+        this.idX = 0; this.idY = 0;
+        this.retardoAnimacion = 0;
+        this.direccion = "S";
+        this.moviendo = false;
+        this.vidas = 3;
+
+        this.cargasEscudo = 0; this.faseEscudo = 0;
+        this.flashEscudo = 0; this.flashRecogerEscudo = 0; this.flashDano = 0;
+        this.faseBlaster = 0; this.recoilBlaster = 0;
+        this.flashMuzzle = 0; this.flashDesbloqueoBlaster = 0;
+    }
+
+    animarEfectos() {
+        this.faseEscudo = (this.faseEscudo + 0.13) % 62.8318;
+        this.faseBlaster = (this.faseBlaster + 0.16) % 62.8318;
+        if (this.flashEscudo > 0) this.flashEscudo--;
+        if (this.flashRecogerEscudo > 0) this.flashRecogerEscudo--;
+        if (this.flashDano > 0) this.flashDano--;
+        if (this.recoilBlaster > 0) this.recoilBlaster = Math.max(0, this.recoilBlaster - 2);
+        if (this.flashMuzzle > 0) this.flashMuzzle--;
+        if (this.flashDesbloqueoBlaster > 0) this.flashDesbloqueoBlaster--;
+    }
+
+    dibujarMiniOrbe(ctx, cx, cy, danado) {
+        if (danado) {
+            fillEllipse(ctx, cx - 7, cy - 7, 14, 14, "#ff8c00");
+            fillEllipse(ctx, cx - 5, cy - 5, 10, 10, "#ffd700");
+            fillEllipse(ctx, cx - 2, cy - 3, 4, 4, "#ffffff");
+        } else {
+            fillEllipse(ctx, cx - 7, cy - 7, 14, 14, "#00bfff");
+            fillEllipse(ctx, cx - 5, cy - 5, 10, 10, "#00ffff");
+            fillEllipse(ctx, cx - 2, cy - 3, 4, 4, "#ffffff");
+        }
+    }
+
+    dibujarBlaster(ctx, drawX, drawY) {
+        const bob = this.moviendo ? Math.trunc(Math.sin(this.faseBlaster * 2.2) * 2.5) : 0;
+        const coreColor = Math.sin(this.faseBlaster * 2.8) > 0 ? "#00ffff" : "#00bfff";
+        let mx = 0, my = 0;
+
+        if (this.direccion === "D") {
+            const rx = drawX + this.ancho - 15 - this.recoilBlaster, ry = drawY + 46 + bob;
+            fillRect(ctx, rx + 2, ry + 10, 7, 9, "#696969"); strokeRect(ctx, rx + 2, ry + 10, 7, 9, "#000", 1);
+            fillRect(ctx, rx, ry, 22, 11, "#2f4f4f"); strokeRect(ctx, rx, ry, 22, 11, "#000", 1);
+            fillRect(ctx, rx + 2, ry - 2, 16, 3, "#708090"); fillRect(ctx, rx + 6, ry + 3, 10, 5, coreColor);
+            fillRect(ctx, rx + 21, ry + 2, 6, 7, "#e0ffff"); strokeRect(ctx, rx + 21, ry + 2, 6, 7, "#008b8b", 1);
+            mx = rx + 28; my = ry + 5;
+        } else if (this.direccion === "A") {
+            const rx = drawX - 7 + this.recoilBlaster, ry = drawY + 46 + bob;
+            fillRect(ctx, rx + 13, ry + 10, 7, 9, "#696969"); strokeRect(ctx, rx + 13, ry + 10, 7, 9, "#000", 1);
+            fillRect(ctx, rx, ry, 22, 11, "#2f4f4f"); strokeRect(ctx, rx, ry, 22, 11, "#000", 1);
+            fillRect(ctx, rx + 4, ry - 2, 16, 3, "#708090"); fillRect(ctx, rx + 6, ry + 3, 10, 5, coreColor);
+            fillRect(ctx, rx - 5, ry + 2, 6, 7, "#e0ffff"); strokeRect(ctx, rx - 5, ry + 2, 6, 7, "#008b8b", 1);
+            mx = rx - 6; my = ry + 5;
+        } else if (this.direccion === "S") {
+            const rx = drawX + this.ancho - 21, ry = drawY + 48 - this.recoilBlaster + bob;
+            fillRect(ctx, rx + 10, ry + 3, 3, 12, "#708090");
+            fillRect(ctx, rx, ry, 11, 21, "#2f4f4f"); strokeRect(ctx, rx, ry, 11, 21, "#000", 1);
+            fillRect(ctx, rx + 3, ry + 5, 5, 10, coreColor);
+            fillRect(ctx, rx + 1, ry + 20, 9, 6, "#e0ffff"); strokeRect(ctx, rx + 1, ry + 20, 9, 6, "#008b8b", 1);
+            mx = rx + 5; my = ry + 27;
+        } else {
+            const rx = drawX + this.ancho - 21, ry = drawY + 22 + this.recoilBlaster + bob;
+            fillRect(ctx, rx + 10, ry + 6, 3, 12, "#708090");
+            fillRect(ctx, rx, ry, 11, 21, "#2f4f4f"); strokeRect(ctx, rx, ry, 11, 21, "#000", 1);
+            fillRect(ctx, rx + 3, ry + 6, 5, 10, coreColor);
+            fillRect(ctx, rx + 1, ry - 5, 9, 6, "#e0ffff"); strokeRect(ctx, rx + 1, ry - 5, 9, 6, "#008b8b", 1);
+            mx = rx + 5; my = ry - 6;
+        }
+
+        if (this.flashMuzzle > 0) {
+            const r = 6 + this.flashMuzzle * 2;
+            fillRect(ctx, mx - r, my - 2, r * 2, 5, "#00ffff");
+            fillRect(ctx, mx - 2, my - r, 5, r * 2, "#00ffff");
+            fillEllipse(ctx, mx - 5, my - 5, 10, 10, "#ffffff");
+        }
+    }
+
+    dibujar(ctx, bmp, mostrarBlaster = false) {
+        const jitterX = this.flashDano > 0 ? (this.flashDano % 2 === 0 ? 4 : -4) : 0;
+        const drawX = Math.trunc(this.x) + jitterX, drawY = Math.trunc(this.y);
+        const cx = drawX + this.ancho / 2, cy = drawY + this.alto / 2 + 2;
+        const pulso = Math.trunc(Math.sin(this.faseEscudo * 1.4) * 3);
+        const radioW = 54 + pulso, radioH = 58 + pulso;
+        const escudosActivos = this.getEscudos();
+        const ultimoDanado = this.cargasEscudo % this.RESISTENCIA_POR_ESCUDO === 1;
+
+        if (escudosActivos > 0) {
+            fillEllipse(ctx, cx - radioW, cy - radioH, radioW * 2, radioH * 2, rgba(0, 220, 255, 62));
+            for (let i = 0; i < escudosActivos; i++) {
+                const ang = this.faseEscudo + i * ((Math.PI * 2) / escudosActivos);
+                if (Math.sin(ang) < 0) {
+                    this.dibujarMiniOrbe(ctx, cx + Math.trunc(Math.cos(ang) * (radioW + 6)), cy + Math.trunc(Math.sin(ang) * 22), ultimoDanado && i === escudosActivos - 1);
+                }
+            }
+        }
+
+        if (mostrarBlaster && this.direccion === "W") this.dibujarBlaster(ctx, drawX, drawY);
+
+        ctx.drawImage(bmp, this.idX * this.anchoFrame, this.idY * this.altoFrame, this.anchoFrame, this.altoFrame, drawX, drawY, this.ancho, this.alto);
+
+        if (mostrarBlaster && this.direccion !== "W") this.dibujarBlaster(ctx, drawX, drawY);
+
+        if (this.flashDesbloqueoBlaster > 0) {
+            const p = 32 - this.flashDesbloqueoBlaster, rw = 34 + p * 2, rh = 38 + p * 2;
+            strokeEllipse(ctx, cx - rw, cy - rh, rw * 2, rh * 2, "#ffd700", 2.5);
+            strokeEllipse(ctx, cx - rw + 4, cy - rh + 4, (rw - 4) * 2, (rh - 4) * 2, "#00ffff", 3);
+            for (let k = 0; k < 6; k++) {
+                const ang = this.faseBlaster * 2 + k * 1.0472;
+                fillRect(ctx, cx + Math.trunc(Math.cos(ang) * (rw - 6)) - 2, cy + Math.trunc(Math.sin(ang) * (rh - 6)) - 2, 5, 5, k % 2 === 0 ? "#ffd700" : "#00ffff");
+            }
+        }
+
+        if (this.flashDano > 0) {
+            if (Math.floor(this.flashDano / 2) % 2 === 0) fillEllipse(ctx, cx - 44, cy - 48, 88, 96, rgba(255, 45, 30, 135));
+            const exp = (18 - this.flashDano) * 2;
+            strokeEllipse(ctx, cx - 36 - exp, cy - 40 - exp, (36 + exp) * 2, (40 + exp) * 2, "#ff4500", 2.5);
+            if (this.flashDano > 10) strokeEllipse(ctx, cx - 26 - exp, cy - 30 - exp, (26 + exp) * 2, (30 + exp) * 2, "#ffff00", 2);
+        }
+
+        if (escudosActivos > 0) {
+            const angBase = this.faseEscudo * 57.2958, bx = cx - radioW, by = cy - radioH, bw = radioW * 2, bh = radioH * 2;
+            strokeArc(ctx, bx, by, bw, bh, angBase, 75, "#00ffff", 3);
+            strokeArc(ctx, bx, by, bw, bh, angBase + 120, 75, "#00ffff", 3);
+            strokeArc(ctx, bx, by, bw, bh, angBase + 240, 75, "#00ffff", 3);
+            strokeEllipse(ctx, bx + 2, by + 2, bw - 4, bh - 4, ultimoDanado ? "#ffd700" : "#e0ffff", 1.5);
+            for (let i = 0; i < escudosActivos; i++) {
+                const ang = this.faseEscudo + i * ((Math.PI * 2) / escudosActivos);
+                if (Math.sin(ang) >= 0) {
+                    this.dibujarMiniOrbe(ctx, cx + Math.trunc(Math.cos(ang) * (radioW + 6)), cy + Math.trunc(Math.sin(ang) * 22), ultimoDanado && i === escudosActivos - 1);
+                }
+            }
+        }
+
+        if (this.flashRecogerEscudo > 0) {
+            const exp = (18 - this.flashRecogerEscudo) * 2, rw = 46 + exp, rh = 50 + exp;
+            strokeEllipse(ctx, cx - rw, cy - rh, rw * 2, rh * 2, "#ffffff", 2);
+            strokeEllipse(ctx, cx - rw + 3, cy - rh + 3, (rw - 3) * 2, (rh - 3) * 2, "#00ffff", 3);
+        }
+
+        if (this.flashEscudo > 0) {
+            const p = 22 - this.flashEscudo, rw = 48 + p * 3, rh = 52 + p * 3;
+            if (this.flashEscudo > 14) fillEllipse(ctx, cx - radioW, cy - radioH, radioW * 2, radioH * 2, rgba(190, 252, 255, 145));
+            strokeEllipse(ctx, cx - rw, cy - rh, rw * 2, rh * 2, "#00ffff", 3);
+            strokeEllipse(ctx, cx - rw + 4, cy - rh + 4, (rw - 4) * 2, (rh - 4) * 2, "#ffffff", 2);
+        }
+    }
+
+    moverContinuo(up, down, left, right, w, h, limSupY) {
+        let vx = (right ? 1 : 0) - (left ? 1 : 0);
+        let vy = (down ? 1 : 0) - (up ? 1 : 0);
+        if (vx === 0 && vy === 0) { this.detener(); return; }
+        this.moviendo = true;
+        if (vx !== 0 && vy !== 0) { vx *= 0.7071; vy *= 0.7071; }
+        this.x = Math.max(0, Math.min(w - this.ancho, this.x + vx * this.velocidad));
+        this.y = Math.max(limSupY, Math.min(h - this.alto, this.y + vy * this.velocidad));
+        if (Math.abs(vx) >= Math.abs(vy)) { this.idY = vx < 0 ? 2 : 3; this.direccion = vx < 0 ? "A" : "D"; }
+        else { this.idY = vy < 0 ? 1 : 0; this.direccion = vy < 0 ? "W" : "S"; }
+        if (++this.retardoAnimacion >= 3) { this.retardoAnimacion = 0; this.idX = (this.idX + 1) % 4; }
+    }
+
+    aplicarEmpuje(dx, dy, w, h, limSupY) {
+        this.x = Math.max(0, Math.min(w - this.ancho, this.x + dx));
+        this.y = Math.max(limSupY, Math.min(h - this.alto, this.y + dy));
+    }
+
+    activarFlashDano() { this.flashDano = 18; }
+    activarDisparoBlaster() { this.recoilBlaster = 6; this.flashMuzzle = 4; }
+    desbloquearBlaster() { this.flashDesbloqueoBlaster = 32; }
+    getBlasterMuzzleX() { return this.direccion === "D" ? Math.trunc(this.x) + this.ancho + 13 : (this.direccion === "A" ? Math.trunc(this.x) - 13 : Math.trunc(this.x) + this.ancho - 16); }
+    getBlasterMuzzleY() { return this.direccion === "W" ? Math.trunc(this.y) + 16 : (this.direccion === "S" ? Math.trunc(this.y) + 75 : Math.trunc(this.y) + 51); }
+    detener() { this.moviendo = false; this.idX = 0; this.retardoAnimacion = 0; }
+
+    recibirImpacto(danoEscudo = 1) {
+        if (this.cargasEscudo > 0) {
+            this.cargasEscudo = Math.max(0, this.cargasEscudo - danoEscudo);
+            this.flashEscudo = 22;
+            SoundFX.shieldBlock();
+            return true;
+        }
+        if (this.vidas > 0) this.vidas--;
+        SoundFX.hit();
+        return false;
+    }
+
+    agregarEscudo() {
+        if (this.cargasEscudo >= this.MAX_CARGAS_ESCUDO) return false;
+        this.cargasEscudo = Math.min(this.MAX_CARGAS_ESCUDO, this.cargasEscudo + this.RESISTENCIA_POR_ESCUDO);
+        this.flashRecogerEscudo = 18;
+        SoundFX.shieldPickup();
+        return true;
+    }
+
+    resetEscudos() {
+        this.cargasEscudo = 0; this.flashEscudo = 0; this.flashRecogerEscudo = 0;
+        this.flashDano = 0; this.flashDesbloqueoBlaster = 0; this.recoilBlaster = 0; this.flashMuzzle = 0;
+    }
+    getEscudos() { return Math.ceil(this.cargasEscudo / this.RESISTENCIA_POR_ESCUDO); }
+    getRectangle() { return { x: Math.trunc(this.x) + 18, y: Math.trunc(this.y) + 22, w: this.ancho - 36, h: this.alto - 26 }; }
+}
+
+// =========================================================
+// ENTIDADES DEL MUNDO
+// =========================================================
+class Portal {
+    constructor(x, y, w, h, mapaDestino, xDestino, yDestino) {
+        this.x = x; this.y = y; this.ancho = w; this.alto = h;
+        this.mapaDestino = mapaDestino; this.xDestino = xDestino; this.yDestino = yDestino;
+        this.idX = 0; this.retardo = 0;
+    }
+    animar() { if (++this.retardo >= 5) { this.retardo = 0; this.idX = (this.idX + 1) % 4; } }
+    dibujar(ctx, bmp) { const fw = bmp.width / 4; ctx.drawImage(bmp, this.idX * fw, 0, fw, bmp.height, this.x, this.y, this.ancho, this.alto); }
+    getRectangle() { return { x: this.x + 24, y: this.y + 30, w: this.ancho - 48, h: this.alto - 56 }; }
+}
+
+class Consejero {
+    constructor(x, y, bmpW, bmpH) {
+        this.x = x; this.y = y; this.ancho = 82; this.alto = 98;
+        this.fw = bmpW / 3; this.fh = bmpH / 2;
+        this.idX = 0; this.idY = 0; this.retardo = 0;
+    }
+    animar() { if (++this.retardo >= 10) { this.retardo = 0; if (++this.idX > 2) { this.idX = 0; this.idY = (this.idY + 1) % 2; } } }
+    dibujar(ctx, bmp) { ctx.drawImage(bmp, this.idX * this.fw, this.idY * this.fh, this.fw, this.fh, this.x, this.y, this.ancho, this.alto); }
+    getRectangle() { return { x: this.x + 8, y: this.y + 10, w: this.ancho - 16, h: this.alto - 12 }; }
+}
+
+class Erika {
+    constructor(x, y, bmpW, bmpH) {
+        this.x = x; this.y = y; this.ancho = 78; this.alto = 96;
+        this.fw = bmpW / 4; this.fh = bmpH / 4;
+        this.idX = 0; this.idY = 0; this.retardo = 0;
+        this.vx = 0; this.vy = 0; this.timerDir = 30;
+    }
+    moverAleatorio(w, h) {
+        if (--this.timerDir <= 0) {
+            this.timerDir = randInt(40, 100);
+            const r = randInt(0, 6);
+            if (r === 0) { this.vx = 1.6; this.vy = 0; this.idY = 3; }
+            else if (r === 1) { this.vx = -1.6; this.vy = 0; this.idY = 2; }
+            else if (r === 2) { this.vx = 0; this.vy = 1.6; this.idY = 0; }
+            else if (r === 3) { this.vx = 0; this.vy = -1.6; this.idY = 1; }
+            else { this.vx = 0; this.vy = 0; this.idX = 0; }
+        }
+        this.x += this.vx; this.y += this.vy;
+        if (this.x < 175) { this.x = 175; this.vx = Math.abs(this.vx); this.idY = 3; }
+        if (this.x + this.ancho > w - 260) { this.x = w - 260 - this.ancho; this.vx = -Math.abs(this.vx); this.idY = 2; }
+        if (this.y < 220) { this.y = 220; this.vy = Math.abs(this.vy); this.idY = 0; }
+        if (this.y + this.alto > h - 70) { this.y = h - 70 - this.alto; this.vy = -Math.abs(this.vy); this.idY = 1; }
+    }
+    detenerParaDialogo() { this.vx = 0; this.vy = 0; this.idX = 0; this.idY = 0; }
+    animar() { if (this.vx === 0 && this.vy === 0) { this.idX = 0; return; } if (++this.retardo >= 6) { this.retardo = 0; this.idX = (this.idX + 1) % 4; } }
+    dibujar(ctx, bmp) { ctx.drawImage(bmp, this.idX * this.fw, this.idY * this.fh, this.fw, this.fh, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto); }
+    getRectangle() { return { x: Math.trunc(this.x) + 8, y: Math.trunc(this.y) + 10, w: this.ancho - 16, h: this.alto - 12 }; }
+}
+
+class Moneda {
+    constructor(x, y, bmpW, bmpH) {
+        this.x = x; this.y = y; this.ancho = 48; this.alto = 48;
+        this.fw = bmpW / 4; this.fh = bmpH;
+        this.idX = randInt(0, 4); this.retardo = 0; this.fase = Math.random() * 6;
+    }
+    animar() { this.fase += 0.14; if (++this.retardo >= 5) { this.retardo = 0; this.idX = (this.idX + 1) % 4; } }
+    dibujar(ctx, bmp) {
+        const bob = Math.trunc(Math.sin(this.fase) * 4);
+        fillEllipse(ctx, this.x + 8, this.y + this.alto - 4, this.ancho - 16, 7, "rgba(0,0,0,0.45)");
+        ctx.drawImage(bmp, this.idX * this.fw, 0, this.fw, this.fh, this.x, this.y + bob, this.ancho, this.alto);
+    }
+    getRectangle() { return { x: this.x, y: this.y, w: this.ancho, h: this.alto }; }
+}
+
+class Arbol {
+    constructor(startX, targetY, bmpW, bmpH) {
+        this.baseX = startX; this.x = startX; this.y = -78; this.destinoY = targetY;
+        this.velocidadCaida = 2.1 + randInt(0, 9) * 0.1;
+        this.faseViento = randInt(0, 60) * 0.1;
+        this.aterrizado = false; this.tiempoEnSueloMs = 6000;
+        this.fw = bmpW / 4; this.fh = bmpH;
+        this.ancho = 68; this.alto = 78; this.idX = 0; this.retardo = 0;
+    }
+    actualizar(deltaMs) {
+        if (++this.retardo >= 6) { this.retardo = 0; this.idX = (this.idX + 1) % 4; }
+        if (!this.aterrizado) {
+            this.faseViento += 0.08; this.y += this.velocidadCaida;
+            this.x = this.baseX + Math.sin(this.faseViento) * 14;
+            if (this.y >= this.destinoY) { this.y = this.destinoY; this.aterrizado = true; }
+        } else this.tiempoEnSueloMs -= deltaMs;
+    }
+    expirado() { return this.aterrizado && this.tiempoEnSueloMs <= 0; }
+    dibujar(ctx, bmp) {
+        if (this.aterrizado && this.tiempoEnSueloMs < 1600 && Math.floor(this.tiempoEnSueloMs / 90) % 2 === 0) return;
+        if (!this.aterrizado) {
+            const p = Math.max(0, Math.min(1, (this.y + 78) / (this.destinoY + 78)));
+            const sw = 16 + Math.trunc(p * 30), sh = 5 + Math.trunc(p * 7);
+            const cx = Math.trunc(this.x) + this.ancho / 2, sy = Math.trunc(this.destinoY) + this.alto - 10;
+            fillEllipse(ctx, cx - sw / 2, sy - sh / 2, sw, sh, "rgba(0,0,0,0.75)");
+            strokeEllipse(ctx, cx - sw / 2 - 2, sy - sh / 2 - 1, sw + 4, sh + 2, "#32cd32", 1.5);
+        }
+        ctx.drawImage(bmp, this.idX * this.fw, 0, this.fw, this.fh, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto);
+    }
+    getRectangle() { return { x: Math.trunc(this.x) + 8, y: Math.trunc(this.y) + 10, w: this.ancho - 16, h: this.alto - 14 }; }
+}
+
+class ArbolPlantado {
+    constructor(cx, piesY, bmpW, bmpH) {
+        this.ancho = 96; this.alto = 122;
+        this.x = Math.trunc(cx - this.ancho / 2); this.y = Math.trunc(piesY - this.alto);
+        this.fw = bmpW / 3; this.fh = bmpH; this.idX = 0; this.retardo = 0;
+    }
+    animar() { if (this.idX < 2 && ++this.retardo >= 14) { this.retardo = 0; this.idX++; } }
+    dibujar(ctx, bmp) { ctx.drawImage(bmp, this.idX * this.fw, 0, this.fw, this.fh, this.x, this.y, this.ancho, this.alto); }
+}
+
+class Arma {
+    constructor(tipo) {
+        this.tipo = tipo; this.ancho = 48; this.alto = 86;
+        this.x = 0; this.y = 0; this.recoil = 0; this.fase = 0;
+    }
+    actualizarPosicion(jx, jy, jw, jh, dir, moviendo) {
+        this.fase += 0.2;
+        const bob = moviendo ? Math.trunc(Math.sin(this.fase) * 2.5) : 0;
+        if (this.recoil > 0) this.recoil = Math.max(0, this.recoil - 2);
+        this.x = jx + jw - 22; this.y = jy - 8 + bob + this.recoil;
+    }
+    activarRetroceso() { this.recoil = 9; }
+    getMuzzleX() { return Math.trunc(this.x + this.ancho * 0.5); }
+    getMuzzleY() { return Math.trunc(this.y - 6); }
+    dibujar(ctx, bmp) { ctx.drawImage(bmp, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto); }
+}
+
+class Bala {
+    constructor(cx, cy, w, h, arg5, arg6, arg7 = 0, arg8 = false) {
+        this.ancho = w; this.alto = h;
+        this.x = cx - w / 2; this.y = cy - h / 2;
+        this.frame = 0; this.retardo = 0;
+        if (typeof arg5 === "string") {
+            const vel = 13.2;
+            this.vx = arg5 === "A" ? -vel : (arg5 === "D" ? vel : 0);
+            this.vy = arg5 === "W" ? -vel : (arg5 === "S" ? vel : 0);
+            this.tipo = arg6; this.enemiga = false;
+        } else {
+            this.vx = arg5; this.vy = arg6; this.tipo = arg7; this.enemiga = arg8;
+        }
+    }
+    mover() { this.x += this.vx; this.y += this.vy; if (++this.retardo >= 2) { this.retardo = 0; this.frame = (this.frame + 1) % 4; } }
+    dibujar(ctx, bmp) {
+        if (!bmp) return;
+        if (this.tipo >= 1 && this.tipo <= 3) {
+            const fw = bmp.width / 4;
+            ctx.drawImage(bmp, this.frame * fw, 0, fw, bmp.height, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto);
+        } else ctx.drawImage(bmp, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto);
+    }
+    getRectangle() { return { x: Math.trunc(this.x) + 3, y: Math.trunc(this.y) + 3, w: this.ancho - 6, h: this.alto - 6 }; }
+}
+
+// =========================================================
+// HUB (Caja de Cambio Dorada con animacion y destellos)
+// =========================================================
+class Hub {
+    constructor(x, y, bmpW, bmpH, conAnimacionDorada = false) {
+        this.x = x; this.y = y; this.fw = bmpW / 2; this.fh = bmpH / 2;
+        this.ancho = 220; this.alto = 192;
+        this.idX = 0; this.idY = 0; this.retardo = 0;
+        this.duracionTransicionMs = 3000;
+        this.enTransicionDorada = conAnimacionDorada;
+        this.tiempoTransicionMs = conAnimacionDorada ? 0 : this.duracionTransicionMs;
+        this.faseDorada = 0;
+    }
+    actualizar(deltaMs) {
+        this.faseDorada = (this.faseDorada + 0.14) % 62.8318;
+        if (this.enTransicionDorada) {
+            this.tiempoTransicionMs += deltaMs;
+            if (this.tiempoTransicionMs >= this.duracionTransicionMs) {
+                this.tiempoTransicionMs = this.duracionTransicionMs;
+                this.enTransicionDorada = false;
+            }
+        }
+        if (++this.retardo >= 10) {
+            this.retardo = 0;
+            if (++this.idX > 1) { this.idX = 0; this.idY = (this.idY + 1) % 2; }
+        }
+    }
+    dibujar(ctx, bmp) {
+        const cx = this.x + this.ancho / 2, pulso = Math.trunc(Math.sin(this.faseDorada) * 5);
+        const oroAura = rgba(255, 205, 35, 72), oroFlash = rgba(255, 242, 130, 145);
+        fillEllipse(ctx, this.x - 18 - pulso, this.y + this.alto - 46, this.ancho + 36 + pulso * 2, 54, oroAura);
+        strokeEllipse(ctx, this.x - 12 - pulso / 2, this.y + this.alto - 40, this.ancho + 24 + pulso, 40, "#ffd700", 1.5);
+
+        if (this.enTransicionDorada) {
+            const p = Math.min(1, this.tiempoTransicionMs / this.duracionTransicionMs);
+            const pW = Math.trunc((1 - p) * 195) + 22;
+            fillRect(ctx, cx - pW / 2, 0, pW, this.y + this.alto - 14, oroAura);
+            if (p < 0.72) { const cW = Math.trunc((0.72 - p) * 76) + 10; fillRect(ctx, cx - cW / 2, 0, cW, this.y + this.alto - 14, oroFlash); }
+            const rO = 34 + Math.trunc(p * 150);
+            strokeEllipse(ctx, cx - rO, (this.y + this.alto - 22) - rO / 3, rO * 2, (rO * 2) / 3, "#ffd700", 3);
+            strokeEllipse(ctx, cx - rO + 10, (this.y + this.alto - 22) - (rO - 10) / 3, (rO - 10) * 2, ((rO - 10) * 2) / 3, "#fafad2", 1.5);
+            const ang = this.faseDorada * 57.2958;
+            strokeArc(ctx, this.x - 20, this.y - 4, this.ancho + 40, this.alto + 16, ang, 100, "#ffd700", 3);
+            strokeArc(ctx, this.x - 20, this.y - 4, this.ancho + 40, this.alto + 16, ang + 180, 100, "#ffd700", 3);
+            strokeArc(ctx, this.x - 20, this.y - 4, this.ancho + 40, this.alto + 16, -ang, 60, "#ffffff", 1.5);
+
+            if (p < 0.38) {
+                const hD = Math.max(6, Math.trunc(this.alto * (p / 0.38)));
+                ctx.drawImage(bmp, this.idX * this.fw, this.idY * this.fh, this.fw, this.fh, this.x, this.y + (this.alto - hD), this.ancho, hD);
+                fillEllipse(ctx, this.x + 15, this.y + (this.alto - hD) - 10, this.ancho - 30, hD + 14, oroFlash);
+            } else {
+                ctx.drawImage(bmp, this.idX * this.fw, this.idY * this.fh, this.fw, this.fh, this.x, this.y, this.ancho, this.alto);
+                if (p < 0.62) fillEllipse(ctx, this.x - 8, this.y - 8, this.ancho + 16, this.alto + 16, oroFlash);
+            }
+            for (let i = 0; i < 12; i++) {
+                const tP = ((this.faseDorada * 1.4 + i * 0.55) % Math.PI) / Math.PI;
+                const sx = cx + Math.trunc(Math.cos(i * 1.15 + this.faseDorada) * (78 + (i % 3) * 24));
+                const sy = (this.y + this.alto - 12) - Math.trunc(tP * 225);
+                const tam = i % 2 === 0 ? 7 : 5;
+                fillEllipse(ctx, sx - tam / 2, sy - tam / 2, tam, tam, i % 2 === 0 ? "#ffd700" : "#ffff00");
+                fillRect(ctx, sx - 1, sy - 1, 2, 2, "#ffffff");
+            }
+        } else {
+            ctx.drawImage(bmp, this.idX * this.fw, this.idY * this.fh, this.fw, this.fh, this.x, this.y, this.ancho, this.alto);
+            for (let i = 0; i < 4; i++) {
+                const tP = ((this.faseDorada * 0.8 + i * 0.8) % Math.PI) / Math.PI;
+                const sx = cx + Math.trunc(Math.sin(i * 1.7 + this.faseDorada * 0.7) * 86);
+                const sy = (this.y + this.alto - 16) - Math.trunc(tP * 145);
+                fillRect(ctx, sx - 2, sy - 2, 4, 4, i % 2 === 0 ? "#ffd700" : "#fafad2");
+            }
+        }
+    }
+    getProgresoTransicion() { return this.tiempoTransicionMs / this.duracionTransicionMs; }
+    getRectangle() { return { x: this.x + 25, y: this.y + 42, w: this.ancho - 50, h: this.alto - 48 }; }
+}
+
+// =========================================================
+// ENEMIGOS: SOLDADO ROBOT, ROBOT-C0, JEFE FINAL
+// =========================================================
+class SoldadoRobot {
+    constructor(x, y, bmpW, bmpH, variante = 0) {
+        this.x = x; this.y = y; this.tipo = variante;
+        this.ancho = 70; this.alto = 80;
+        this.fw = bmpW / 3; this.fh = bmpH;
+        this.idX = randInt(0, 3); this.retardo = 0;
+        this.velocidad = variante === 1 ? 4.4 : (variante === 2 ? 2.6 : 3.2);
+        this.fase = Math.random() * 6;
+        this.timerDisparo = variante === 2 ? randInt(35, 85) : 9999;
+    }
+    animar() {
+        this.fase += 0.14;
+        if (++this.retardo >= 5) { this.retardo = 0; this.idX = (this.idX + 1) % 3; }
+        if (this.tipo === 2 && this.timerDisparo > 0) this.timerDisparo--;
+    }
+    perseguir(objX, objY, w, h) {
+        const vx = objX - (this.x + this.ancho / 2), vy = objY - (this.y + this.alto / 2), dist = Math.hypot(vx, vy);
+        if (dist > 4) {
+            const nx = vx / dist, ny = vy / dist, onda = Math.sin(this.fase) * (this.tipo === 1 ? 0.35 : 0.18);
+            const mx = nx - ny * onda, my = ny + nx * onda, norm = Math.hypot(mx, my) || 1;
+            this.x += (mx / norm) * this.velocidad; this.y += (my / norm) * this.velocidad;
+        }
+        this.x = Math.max(10, Math.min(w - this.ancho - 10, this.x));
+        this.y = Math.max(135, Math.min(h - this.alto - 10, this.y));
+    }
+    listoParaDisparar() { return this.tipo === 2 && this.timerDisparo <= 0; }
+    reiniciarDisparo() { this.timerDisparo = randInt(65, 115); }
+    getCentroX() { return Math.trunc(this.x + this.ancho / 2); }
+    getCentroY() { return Math.trunc(this.y + this.alto / 2); }
+    dibujar(ctx, bmp) {
+        const dx = Math.trunc(this.x), dy = Math.trunc(this.y);
+        if (this.tipo === 1) strokeEllipse(ctx, dx + 6, dy + this.alto - 16, this.ancho - 12, 14, "#ffd700", 2);
+        else if (this.tipo === 2) strokeEllipse(ctx, dx + 6, dy + this.alto - 16, this.ancho - 12, 14, "#ff4500", 2);
+        ctx.drawImage(bmp, this.idX * this.fw, 0, this.fw, this.fh, dx, dy, this.ancho, this.alto);
+    }
+    getRectangle() { return { x: Math.trunc(this.x) + 10, y: Math.trunc(this.y) + 10, w: this.ancho - 20, h: this.alto - 18 }; }
+}
+
+class RobotC0 {
+    constructor(startX, startY, bmpW, bmpH) {
+        this.x = startX; this.y = startY;
+        this.anchoVis = 220; this.altoVis = 242;
+        this.fw = bmpW / 4; this.fh = bmpH / 2;
+        this.idX = 0; this.idY = 0; this.retardo = 0;
+        this.faseFlote = 0; this.faseMovimiento = 0;
+        this.vidasMax = 40; this.vidas = 40; this.furiaActivada = false;
+        this.velocidadBase = 3.8;
+        this.comboActual = 0; this.esperaEntreCombos = 32; this.tickCombo = 0; this.telegrafoCarga = 0;
+        this.telegrafoDash = 0; this.tiempoDash = 0; this.dashDirX = 1; this.dashDirY = 0; this.remateDashPendiente = false;
+    }
+
+    esFaseFuria() { return this.vidas <= this.vidasMax / 2; }
+
+    siguienteCombo() {
+        this.comboActual = (this.comboActual + 1) % 4;
+        this.tickCombo = 0; this.telegrafoDash = 0; this.tiempoDash = 0; this.remateDashPendiente = false;
+        this.esperaEntreCombos = this.esFaseFuria() ? 22 : 34;
+    }
+
+    dibujar(ctx, bmp, enCombate = true) {
+        const furia = this.esFaseFuria(), drawX = Math.trunc(this.x), drawY = Math.trunc(this.y) + Math.trunc(Math.sin(this.faseFlote) * 5);
+        if (enCombate) {
+            if (this.telegrafoDash > 0) {
+                strokeEllipse(ctx, drawX + 12, drawY + 12, this.anchoVis - 24, this.altoVis - 24, Math.floor(this.telegrafoDash / 2) % 2 === 0 ? "#ffff00" : "#dc143c", 2.5);
+                strokeEllipse(ctx, drawX + 4, drawY + 4, this.anchoVis - 8, this.altoVis - 8, "#ff4500", 2);
+            } else if (this.tiempoDash > 0) {
+                strokeEllipse(ctx, drawX + 8, drawY + 8, this.anchoVis - 16, this.altoVis - 16, "#00ffff", 2.5);
+                strokeEllipse(ctx, drawX + 16, drawY + 16, this.anchoVis - 32, this.altoVis - 32, "#ffffff", 2);
+            } else if (furia) {
+                strokeEllipse(ctx, drawX + 16, drawY + 16, this.anchoVis - 32, this.altoVis - 32, Math.floor(this.retardo / 2) % 2 === 0 ? "#ff00ff" : "#00ffff", 2.5);
+            }
+        }
+        ctx.drawImage(bmp, this.idX * this.fw, this.idY * this.fh, this.fw, this.fh, drawX, drawY, this.anchoVis, this.altoVis);
+        if (enCombate && this.telegrafoCarga > 0) {
+            const cx = drawX + this.anchoVis / 2, cy = drawY + this.altoVis / 2 - 20, r = 14 + (this.telegrafoCarga % 6) * 3;
+            fillEllipse(ctx, cx - 9, cy - 9, 18, 18, Math.floor(this.telegrafoCarga / 2) % 2 === 0 ? "#ffff00" : "#00ffff");
+            strokeEllipse(ctx, cx - r, cy - r, r * 2, r * 2, "#ff4500", 2);
+        }
+        if (enCombate) {
+            const yB = Math.max(58, drawY - 22);
+            fillRect(ctx, drawX, yB, this.anchoVis, 13, "#2f4f4f");
+            fillRect(ctx, drawX, yB, Math.trunc((this.anchoVis * this.vidas) / this.vidasMax), 13, furia ? "#ff00ff" : (this.vidas > (this.vidasMax * 7) / 10 ? "#32cd32" : "#ffa500"));
+            strokeRect(ctx, drawX, yB, this.anchoVis, 13, furia ? "#00ffff" : "#ffffff", 1.5);
+            const segW = 26, sx = drawX + (this.anchoVis - (4 * segW + 18)) / 2;
+            for (let i = 0; i < 4; i++) fillRect(ctx, sx + i * (segW + 6), yB + 16, segW, 4, i === this.comboActual ? (furia ? "#00ffff" : "#ffd700") : "#696969");
+        }
+    }
+
+    animar() {
+        const furia = this.esFaseFuria();
+        this.faseFlote += furia ? 0.18 : 0.12; this.faseMovimiento += furia ? 0.11 : 0.07;
+        if (this.telegrafoCarga > 0) this.telegrafoCarga--;
+        if (++this.retardo >= (this.tiempoDash > 0 || furia ? 3 : 4)) {
+            this.retardo = 0;
+            if (++this.idX > 3) { this.idX = 0; this.idY = (this.idY + 1) % 2; }
+        }
+    }
+
+    perseguir(objX, objY, w, h) {
+        const furia = this.esFaseFuria();
+        const vx = objX - (this.x + this.anchoVis * 0.5), vy = objY - (this.y + this.altoVis * 0.5), dist = Math.hypot(vx, vy);
+        if (this.tiempoDash > 0) {
+            const velDash = furia ? 11.4 : 9.6;
+            this.x += this.dashDirX * velDash; this.y += this.dashDirY * velDash;
+            if (--this.tiempoDash === 0) this.remateDashPendiente = true;
+        } else if (this.telegrafoDash > 0) {
+            if (--this.telegrafoDash === 0) { this.tiempoDash = 20; SoundFX.robotC0Dash(); }
+        } else if (dist > 6) {
+            const nx = vx / dist, ny = vy / dist, onda = Math.sin(this.faseMovimiento) * 0.58;
+            let vel = furia ? this.velocidadBase + 1.2 : this.velocidadBase;
+            if (this.esperaEntreCombos === 0 && this.comboActual === 3) vel *= 0.3;
+            else if (this.esperaEntreCombos === 0 && this.comboActual === 2) vel *= 1.15;
+            const mx = nx - ny * onda, my = ny + nx * onda, norm = Math.hypot(mx, my) || 1;
+            this.x += (mx / norm) * vel; this.y += (my / norm) * vel;
+        }
+        this.x = Math.max(10, Math.min(w - this.anchoVis - 10, this.x));
+        this.y = Math.max(100, Math.min(h - this.altoVis - 10, this.y));
+    }
+
+    actualizarAtaque(objX, objY) {
+        const furia = this.esFaseFuria();
+        if (this.esperaEntreCombos > 0) {
+            this.esperaEntreCombos--;
+            if (this.esperaEntreCombos === 10 && this.comboActual !== 1) { this.telegrafoCarga = 12; SoundFX.robotC0Charge(); }
+            return 0;
+        }
+        this.tickCombo++;
+        let ev = 0;
+        if (this.comboActual === 0) {
+            if (this.tickCombo === 10) { ev = 1; if (furia) this.telegrafoCarga = 12; }
+            else if (furia && this.tickCombo === 26) ev = 1;
+            if (this.tickCombo >= (furia ? 34 : 18)) this.siguienteCombo();
+        } else if (this.comboActual === 1) {
+            if (this.tickCombo === 1) {
+                const vx = objX - this.getCentroX(), vy = objY - this.getCentroY(), dist = Math.hypot(vx, vy) || 1;
+                this.dashDirX = vx / dist; this.dashDirY = vy / dist;
+                this.telegrafoDash = 15; this.remateDashPendiente = false;
+                SoundFX.robotC0Charge();
+            }
+            if (this.remateDashPendiente) { this.remateDashPendiente = false; ev = 2; }
+            if (this.tickCombo >= 46) this.siguienteCombo();
+        } else if (this.comboActual === 2) {
+            const sep = furia ? 8 : 10;
+            if (this.tickCombo === 8) { ev = 3; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === 8 + sep) { ev = 3; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === 8 + sep * 2) { ev = 3; if (furia) this.telegrafoCarga = sep; }
+            else if (furia && this.tickCombo === 8 + sep * 3) ev = 3;
+            if (this.tickCombo >= 8 + sep * (furia ? 3 : 2) + 10) this.siguienteCombo();
+        } else {
+            if (this.tickCombo === 1) { this.telegrafoCarga = 14; SoundFX.robotC0Charge(); }
+            else if (this.tickCombo === 14) { ev = 4; if (furia) this.telegrafoCarga = 12; }
+            else if (furia && this.tickCombo === 28) ev = 5;
+            if (this.tickCombo >= (furia ? 36 : 22)) this.siguienteCombo();
+        }
+        return ev;
+    }
+
+    recibirDano() {
+        if (this.vidas > 0) this.vidas--;
+        SoundFX.robotC0Hit();
+        if (!this.furiaActivada && this.vidas > 0 && this.esFaseFuria()) {
+            this.furiaActivada = true;
+            SoundFX.robotC0Fury();
+        }
+    }
+    getCentroX() { return Math.trunc(this.x + this.anchoVis / 2); }
+    getCentroY() { return Math.trunc(this.y + this.altoVis / 2); }
+    getRectangle() { return { x: Math.trunc(this.x) + 34, y: Math.trunc(this.y) + 26, w: this.anchoVis - 68, h: this.altoVis - 48 }; }
+}
+
+class ProyectilJefe {
+    constructor(centroX, startY, velX = 0, velY = 10.5) {
+        this.ancho = 42; this.alto = 62;
+        this.x = centroX - this.ancho / 2; this.y = startY;
+        this.dx = velX; this.dy = velY;
+    }
+    mover() { this.x += this.dx; this.y += this.dy; }
+    dibujar(ctx, bmp) { ctx.drawImage(bmp, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto); }
+    getRectangle() { return { x: Math.trunc(this.x) + 9, y: Math.trunc(this.y) + 9, w: this.ancho - 18, h: this.alto - 18 }; }
+}
+
+class JefeFinal {
+    constructor(anchoVentana, bmpW, bmpH) {
+        this.fw = bmpW / 3; this.fh = bmpH;
+        this.ancho = 350; this.alto = 212;
+        this.x = anchoVentana / 2 - this.ancho / 2; this.baseY = 20; this.y = 20;
+        this.pasoParpadeo = 0; this.dx = 4.8;
+        this.vidasMax = 280; this.vidas = 280; this.furiaActivada = false;
+        this.contadorTiempo = 0; this.retardo = 0; this.faseFlote = 0;
+
+        this.enEntrada = true; this.tiempoEntradaMs = 0; this.duracionEntradaMs = 4200;
+        this.shakeGrietaHecho = false; this.shakeOndaHecho = false;
+        this.sfxMatHecho = false; this.sfxBarHecho = false;
+        this.seedEntrada = randInt(0, 1000);
+
+        this.comboActual = 0; this.esperaEntreCombos = 26; this.tickCombo = 0; this.telegrafoCarga = 0;
+    }
+
+    esFaseFuria() { return this.vidas <= this.vidasMax / 2; }
+
+    actualizarEntrada(deltaMs) {
+        if (!this.enEntrada) return 0;
+        this.tiempoEntradaMs += deltaMs; this.seedEntrada += 47; this.faseFlote += 0.1;
+        let ev = 0;
+        if (!this.shakeGrietaHecho && this.tiempoEntradaMs >= 180) { this.shakeGrietaHecho = true; ev = 1; }
+        if (!this.sfxMatHecho && this.tiempoEntradaMs >= 1100) { this.sfxMatHecho = true; SoundFX.bossMaterialize(); }
+        if (!this.shakeOndaHecho && this.tiempoEntradaMs >= 2450) { this.shakeOndaHecho = true; ev = 2; }
+        if (!this.sfxBarHecho && this.tiempoEntradaMs >= 3100) { this.sfxBarHecho = true; SoundFX.bossBarCharge(); }
+        if (this.tiempoEntradaMs >= this.duracionEntradaMs) {
+            this.tiempoEntradaMs = this.duracionEntradaMs; this.enEntrada = false; this.y = this.baseY;
+        }
+        return ev;
+    }
+
+    dibujarEntrada(ctx, bmp) {
+        const cx = this.x + this.ancho * 0.5, cyR = this.baseY + this.alto * 0.48, t = this.tiempoEntradaMs;
+        if (t < 2750) {
+            const ap = Math.max(0, Math.min(1, t < 1100 ? t / 1100 : (t > 2150 ? 1 - (t - 2150) / 600 : 1)));
+            const rW = 24 + Math.trunc(ap * 420), rH = 6 + Math.trunc(ap * 94);
+            fillEllipse(ctx, cx - rW / 2 - 22, cyR - rH / 2 - 14, rW + 44, rH + 28, rgba(0, 210, 255, ap * 115));
+            fillEllipse(ctx, cx - rW / 2, cyR - rH / 2, rW, rH, rgba(10, 6, 26, ap * 235));
+            strokeEllipse(ctx, cx - rW / 2, cyR - rH / 2, rW, rH, rgba(235, 65, 255, ap * 245), 4);
+            strokeEllipse(ctx, cx - rW / 2 + 6, cyR - rH / 2 + 4, rW - 12, rH > 10 ? rH - 8 : 4, rgba(180, 252, 255, ap * 255), 2);
+            for (let a = 0; a < 6; a++) {
+                const ang = ((this.seedEntrada + a * 67) % 360) * 0.017453, largo = (74 + (a % 3) * 48) * ap;
+                const xA = cx + Math.cos(ang) * (rW * 0.25), yA = cyR + Math.sin(ang) * (rH * 0.25);
+                const xM = xA + Math.cos(ang) * largo * 0.55 + (((this.seedEntrada + a * 31) % 25) - 12);
+                const yM = yA + Math.sin(ang) * largo * 0.55 + (((this.seedEntrada + a * 19) % 21) - 10);
+                const xB = xA + Math.cos(ang + 0.18) * largo, yB = yA + Math.sin(ang + 0.18) * largo;
+                drawLine(ctx, xA, yA, xM, yM, rgba(70, 240, 255, ap * 230), 2.5);
+                drawLine(ctx, xM, yM, xB, yB, rgba(70, 240, 255, ap * 230), 2.5);
+                drawLine(ctx, xA, yA, xM, yM, rgba(255, 255, 255, ap * 240), 1.5);
+                drawLine(ctx, xM, yM, xB, yB, rgba(255, 255, 255, ap * 240), 1.5);
+            }
+        }
+        if (t >= 1100) {
+            const pD = Math.min(1, (t - 1100) / 1350), ease = 1 - Math.pow(1 - pD, 3), esc = 0.14 + ease * 0.86;
+            const dW = Math.max(8, Math.trunc(this.ancho * esc)), dH = Math.max(8, Math.trunc(this.alto * esc));
+            const dX = Math.trunc(cx - dW * 0.5), yIni = Math.trunc(cyR - dH * 0.5 - 28);
+            const yFin = t >= 2450 ? Math.trunc(this.baseY + Math.sin(this.faseFlote) * 6) : this.baseY;
+            const dY = Math.trunc(yIni + (yFin - yIni) * ease);
+            if (t < 2650) {
+                const pH = Math.max(0, Math.min(1, t < 2000 ? (t - 1100) / 900 : 1 - (t - 2000) / 650));
+                const hW = Math.trunc(dW * 0.72);
+                fillRect(ctx, cx - hW / 2, 0, hW, dY + dH - 20, rgba(80, 235, 255, pH * 90));
+            }
+            const frame = t >= 2650 ? 0 : (t >= 2450 ? 1 : 2);
+            ctx.drawImage(bmp, frame * this.fw, 0, this.fw, this.fh, dX, dY, dW, dH);
+            if (t < 2450) {
+                fillEllipse(ctx, dX + 8, dY + 8, dW - 16, dH - 16, rgba(190, 250, 255, (1 - pD) * 185));
+                const ang = t * 0.42, cA = rgba(0, 240, 255, 110 + pD * 130);
+                strokeArc(ctx, dX - 16, dY - 12, dW + 32, dH + 24, ang, 100, cA, 3);
+                strokeArc(ctx, dX - 16, dY - 12, dW + 32, dH + 24, ang + 180, 100, cA, 3);
+            }
+            if (t >= 2450 && t < 3350) {
+                const pO = Math.min(1, (t - 2450) / 900), ox = dX + dW / 2, oy = dY + 56;
+                if (pO < 0.65) {
+                    const pOj = 1 - pO / 0.65, rH = 14 + Math.trunc(pOj * 80), rV = 10 + Math.trunc(pOj * 48);
+                    fillRect(ctx, ox - rH, oy - 3, rH * 2, 7, rgba(255, 65, 95, pOj * 240));
+                    fillRect(ctx, ox - 3, oy - rV, 7, rV * 2, rgba(255, 65, 95, pOj * 240));
+                    fillEllipse(ctx, ox - 8, oy - 8, 16, 16, "#ffffff");
+                }
+                const r1 = 40 + Math.trunc(pO * 460), r2 = 20 + Math.trunc(pO * 330), aO = (1 - pO) * 245;
+                strokeEllipse(ctx, cx - r1, cyR - r1 * 0.62, r1 * 2, r1 * 1.24, rgba(0, 245, 255, aO), 6 * (1 - pO * 0.55));
+                strokeEllipse(ctx, cx - r2, cyR - r2 * 0.62, r2 * 2, r2 * 1.24, rgba(255, 55, 130, aO), 3.5);
+            }
+        }
+        if (t >= 3100) {
+            const pB = Math.min(1, (t - 3100) / 1000), lleno = Math.trunc(this.ancho * pB);
+            fillRect(ctx, this.x, 10, this.ancho, 14, "#2f4f4f");
+            if (lleno > 0) { fillRect(ctx, this.x, 10, lleno, 14, "#dc143c"); fillRect(ctx, this.x + lleno - 4, 10, 4, 14, "#ffffff"); }
+            strokeRect(ctx, this.x, 10, this.ancho, 14, "#00ffff", 1.5);
+            const segW = 22, sx = this.x + (this.ancho - (5 * segW + 24)) / 2, enc = Math.trunc(pB * 5);
+            for (let i = 0; i < 5; i++) fillRect(ctx, sx + i * (segW + 6), 27, segW, 4, i < enc ? "#ffd700" : "#696969");
+        }
+    }
+
+    dibujar(ctx, bmp) {
+        if (this.enEntrada) { this.dibujarEntrada(ctx, bmp); return; }
+        const furia = this.esFaseFuria();
+        if (furia) {
+            strokeEllipse(ctx, this.x + 10, this.y + 16, this.ancho - 20, this.alto - 30, Math.floor(this.contadorTiempo / 4) % 2 === 0 ? "#ff00ff" : "#00ffff", 2);
+            strokeEllipse(ctx, this.x + 2, this.y + 8, this.ancho - 4, this.alto - 14, "#00bfff", 1.5);
+        }
+        const frame = this.telegrafoCarga > 0 ? 0 : [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1][this.pasoParpadeo];
+        ctx.drawImage(bmp, frame * this.fw, 0, this.fw, this.fh, Math.trunc(this.x), Math.trunc(this.y), this.ancho, this.alto);
+        if (this.telegrafoCarga > 0) {
+            const ox = this.getOjoX(), oy = this.getOjoY(), r = 10 + (this.telegrafoCarga % 6) * 3;
+            fillEllipse(ctx, ox - 8, oy - 8, 16, 16, Math.floor(this.telegrafoCarga / 2) % 2 === 0 ? "#00ffff" : "#ffff00");
+            strokeEllipse(ctx, ox - r, oy - r, r * 2, r * 2, "#ff4500", 2);
+        }
+        fillRect(ctx, this.x, 10, this.ancho, 14, "#2f4f4f");
+        if (this.vidas > 0) fillRect(ctx, this.x, 10, Math.trunc((this.ancho * this.vidas) / this.vidasMax), 14, furia ? "#ff00ff" : "#dc143c");
+        strokeRect(ctx, this.x, 10, this.ancho, 14, furia ? "#00ffff" : "#ffffff", 1.5);
+        const segW = 22, sx = this.x + (this.ancho - (5 * segW + 24)) / 2;
+        for (let i = 0; i < 5; i++) fillRect(ctx, sx + i * (segW + 6), 27, segW, 4, i === this.comboActual ? (furia ? "#00ffff" : "#ffd700") : "#696969");
+    }
+
+    animar() {
+        const furia = this.esFaseFuria();
+        this.faseFlote += furia ? 0.17 : 0.11; this.y = this.baseY + Math.sin(this.faseFlote) * (furia ? 12 : 9);
+        this.contadorTiempo++; if (this.telegrafoCarga > 0) this.telegrafoCarga--;
+        if (++this.retardo >= (furia ? 4 : 5)) { this.retardo = 0; this.pasoParpadeo = (this.pasoParpadeo + 1) % 11; }
+    }
+
+    mover(w, jugCX) {
+        const furia = this.esFaseFuria();
+        if (this.esperaEntreCombos === 0 && this.comboActual === 3) {
+            const objX = jugCX - this.ancho / 2, dif = objX - this.x, vel = furia ? 8.2 : 6.4;
+            this.x += Math.abs(dif) > vel ? (dif > 0 ? vel : -vel) : dif;
+        } else {
+            let f = furia ? 1.35 : 1;
+            if (this.esperaEntreCombos === 0 && this.comboActual === 4) f *= 1.45;
+            this.x += this.dx * f;
+            if (this.x < 0) { this.x = 0; this.dx = Math.abs(this.dx); }
+            else if (this.x + this.ancho > w) { this.x = w - this.ancho; this.dx = -Math.abs(this.dx); }
+        }
+        this.x = Math.max(0, Math.min(w - this.ancho, this.x));
+        if (this.contadorTiempo % 210 === 0) this.dx = Math.max(-8.8, Math.min(8.8, this.dx + (this.dx > 0 ? 0.5 : -0.5)));
+    }
+
+    actualizarAtaque() {
+        const furia = this.esFaseFuria();
+        if (this.esperaEntreCombos > 0) {
+            this.esperaEntreCombos--;
+            if (this.esperaEntreCombos === 10) { this.telegrafoCarga = 12; SoundFX.bossFinalCharge(); }
+            return 0;
+        }
+        this.tickCombo++;
+        let ev = 0;
+        if (this.comboActual === 0) {
+            if (this.tickCombo === 10) { ev = 1; if (furia) this.telegrafoCarga = 12; }
+            else if (furia && this.tickCombo === 24) ev = 6;
+            else if (furia && this.tickCombo === 34) ev = 1;
+            if (this.tickCombo >= (furia ? 42 : 18)) this.siguienteCombo();
+        } else if (this.comboActual === 1) {
+            const sep = furia ? 18 : 22;
+            if (this.tickCombo === 6) { ev = 6; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === 6 + sep) { ev = 7; if (furia) this.telegrafoCarga = sep; }
+            else if (furia && this.tickCombo === 6 + sep * 2) ev = 7;
+            if (this.tickCombo >= 6 + sep * (furia ? 2 : 1) + 14) this.siguienteCombo();
+        } else if (this.comboActual === 2) {
+            const paso = furia ? 12 : 15;
+            if (this.tickCombo === paso) ev = 2;
+            else if (this.tickCombo === paso * 2) ev = 3;
+            else if (this.tickCombo === paso * 3) ev = 2;
+            else if (furia && this.tickCombo === paso * 4) ev = 3;
+            if (this.tickCombo >= paso * (furia ? 4 : 3) + 6) this.siguienteCombo();
+        } else if (this.comboActual === 3) {
+            const sep = furia ? 8 : 10;
+            if (this.tickCombo === 6) { ev = 4; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === 6 + sep) { ev = 4; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === 6 + sep * 2) { ev = 4; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === 6 + sep * 3) ev = 6;
+            if (this.tickCombo >= 6 + sep * 3 + 12) this.siguienteCombo();
+        } else {
+            const sep = furia ? 12 : 15;
+            if (this.tickCombo === sep) ev = 2;
+            else if (this.tickCombo === sep * 2) { ev = 2; this.telegrafoCarga = sep; }
+            else if (this.tickCombo === sep * 3) ev = 5;
+            else if (furia && this.tickCombo === sep * 4) ev = 3;
+            if (this.tickCombo >= sep * (furia ? 4 : 3) + 12) this.siguienteCombo();
+        }
+        return ev;
+    }
+
+    siguienteCombo() { this.comboActual = (this.comboActual + 1) % 5; this.tickCombo = 0; this.esperaEntreCombos = this.esFaseFuria() ? 20 : 32; }
+    recibirDano(c) {
+        this.vidas = Math.max(0, this.vidas - c);
+        SoundFX.bossFinalHit();
+        if (!this.furiaActivada && this.vidas > 0 && this.esFaseFuria()) {
+            this.furiaActivada = true;
+            SoundFX.bossFinalFury();
+        }
+    }
+    getRectangle() { return { x: Math.trunc(this.x) + 28, y: Math.trunc(this.y) + 22, w: this.ancho - 56, h: this.alto - 44 }; }
+    getCanonIzqX() { return Math.trunc(this.x) + 88; }
+    getCanonDerX() { return Math.trunc(this.x) + this.ancho - 88; }
+    getCanonY() { return Math.trunc(this.y) + this.alto - 34; }
+    getOjoX() { return Math.trunc(this.x) + this.ancho / 2; }
+    getOjoY() { return Math.trunc(this.y) + 56; }
+}
+
+// =========================================================
+// EFECTOS ESPECIALES: ORBE ESCUDO, MINA, RAYO GIGANTE, EXPLOSION
+// =========================================================
+class OrbeEscudo {
+    constructor(cx, cy) {
+        this.ancho = 44; this.alto = 44; this.x = cx - 22; this.y = cy - 22;
+        this.tiempoMaxMs = 9000; this.tiempoVidaMs = 9000; this.fase = randInt(0, 60) * 0.1;
+    }
+    actualizar(deltaMs) { this.tiempoVidaMs -= deltaMs; this.fase += 0.18; }
+    expirado() { return this.tiempoVidaMs <= 0; }
+    getCentroX() { return this.x + 22; }
+    getCentroY() { return this.y + 22; }
+    dibujar(ctx) {
+        if (this.tiempoVidaMs < 2000 && Math.floor(this.tiempoVidaMs / 95) % 2 === 0) return;
+        const bob = Math.trunc(Math.sin(this.fase) * 5), cx = this.x + 22, cy = this.y + 22 + bob, sw = 28 - Math.trunc(bob / 2);
+        fillEllipse(ctx, cx - sw / 2, this.y + 48, sw, 8, "#000");
+        fillEllipse(ctx, cx - 28, cy - 28, 56, 56, rgba(0, 220, 255, 62));
+        fillEllipse(ctx, cx - 18, cy - 18, 36, 36, "#1e90ff");
+        fillEllipse(ctx, cx - 14, cy - 14, 28, 28, "#00bfff");
+        fillEllipse(ctx, cx - 9, cy - 9, 18, 18, "#00ffff");
+        fillEllipse(ctx, cx - 6, cy - 8, 8, 8, "#ffffff");
+        const ang = this.fase * 57.2958;
+        strokeArc(ctx, cx - 23, cy - 23, 46, 46, ang, 110, "#00ffff", 2.5);
+        strokeArc(ctx, cx - 23, cy - 23, 46, 46, ang + 180, 110, "#ffffff", 1.5);
+        const fW = this.tiempoVidaMs > 0 ? Math.trunc((42 * this.tiempoVidaMs) / this.tiempoMaxMs) : 0;
+        fillRect(ctx, cx - 21, this.y + 58, 42, 5, "#2f4f4f");
+        fillRect(ctx, cx - 21, this.y + 58, fW, 5, this.tiempoVidaMs < 2000 ? "#ffff00" : "#00ffff");
+    }
+    getRectangle() { return { x: this.x - 6, y: this.y - 6, w: 56, h: 56 }; }
+}
+
+class MinaDesierto {
+    constructor(cx, cy) {
+        this.x = cx; this.y = cy; this.estado = 0; this.tiempoExplosionMs = 0;
+        this.faseLuz = randInt(0, 60) * 0.1; this.desactivada = false;
+    }
+    actualizar(deltaMs) {
+        if (this.estado === 0 && !this.desactivada) this.faseLuz += 0.14;
+        else if (this.estado === 1) { this.tiempoExplosionMs += deltaMs; if (this.tiempoExplosionMs >= 720) this.estado = 2; }
+    }
+    detonar() { if (this.estado === 0) { this.estado = 1; this.tiempoExplosionMs = 0; } }
+    desactivar() { this.desactivada = true; }
+    estaArmada() { return this.estado === 0 && !this.desactivada; }
+    getRectangle() { return { x: this.x - 20, y: this.y - 12, w: 40, h: 24 }; }
+    dibujarSuelo(ctx) {
+        const { x, y } = this;
+        if (this.estado === 0) {
+            fillEllipse(ctx, x - 22, y - 7, 44, 19, "#8b4513");
+            fillEllipse(ctx, x - 17, y - 9, 34, 17, "#2f4f4f"); strokeEllipse(ctx, x - 17, y - 9, 34, 17, "#000", 1.5);
+            fillRect(ctx, x - 20, y - 2, 5, 4, "#808080"); fillRect(ctx, x + 15, y - 2, 5, 4, "#808080"); fillRect(ctx, x - 2, y - 12, 5, 4, "#808080");
+            if (this.desactivada) fillEllipse(ctx, x - 4, y - 4, 8, 8, "#32cd32");
+            else {
+                const p = Math.sin(this.faseLuz) > 0.2;
+                fillEllipse(ctx, x - 5, y - 6, 10, 9, p ? "#ff0000" : "#8b0000");
+                if (p) { fillEllipse(ctx, x - 2, y - 4, 4, 4, "#ffff00"); strokeEllipse(ctx, x - 22, y - 13, 44, 24, "#ff4500", 2); }
+            }
+        } else {
+            fillEllipse(ctx, x - 28, y - 13, 56, 26, "#000"); fillEllipse(ctx, x - 19, y - 8, 38, 16, "#8b4513");
+            fillRect(ctx, x - 30, y + 5, 5, 4, "#000"); fillRect(ctx, x + 25, y - 7, 5, 4, "#000"); fillRect(ctx, x - 9, y + 12, 6, 4, "#696969");
+        }
+    }
+    dibujarExplosion(ctx) {
+        if (this.estado !== 1) return;
+        const { x, y } = this, p = Math.min(1, this.tiempoExplosionMs / 720), rO = 16 + Math.trunc(p * 70);
+        strokeEllipse(ctx, x - rO, y - (rO * 3) / 4, rO * 2, (rO * 3) / 2, p < 0.45 ? "#ffff00" : "#ff4500", 2.5);
+        if (p < 0.65) {
+            const rf = 18 + Math.trunc(Math.sin((p / 0.65) * Math.PI) * 44), rc = Math.trunc(rf * 0.62);
+            fillEllipse(ctx, x - rf, y - rf, rf * 2, rf * 2, rgba(255, 85, 10, 195));
+            fillEllipse(ctx, x - rc, y - rc, rc * 2, rc * 2, rgba(255, 225, 45, 225));
+            if (p < 0.25) { const rw = Math.trunc(rf * 0.36); fillEllipse(ctx, x - rw, y - rw, rw * 2, rw * 2, "#ffffff"); }
+        } else {
+            const ph = (p - 0.65) / 0.35, rh = 24 - Math.trunc(ph * 15);
+            if (rh > 3) {
+                fillEllipse(ctx, x - rh - 10, y - rh - Math.trunc(ph * 20), rh * 2, rh * 2, "#696969");
+                fillEllipse(ctx, x - rh + 12, y - rh - Math.trunc(ph * 26), (rh * 3) / 2, (rh * 3) / 2, "#808080");
+            }
+        }
+        const dC = 12 + Math.trunc(p * 62), gY = Math.trunc(p * p * 24);
+        for (let k = 0; k < 8; k++) {
+            const ang = k * 0.785398 + 0.25, tam = p < 0.5 ? 7 : 5;
+            fillRect(ctx, x + Math.trunc(Math.cos(ang) * dC) - tam / 2, y + Math.trunc(Math.sin(ang) * dC * 0.75) + gY - 8 - tam / 2, tam, tam, k % 2 === 0 ? "#ffff00" : "#ff4500");
+        }
+    }
+}
+
+class RayoGigante {
+    constructor(x1, y1, x2, y2, furia) {
+        this.x1 = x1; this.y1 = y1; this.x2 = x2; this.y2 = y2;
+        this.tiempoMs = 0; this.duracionAvisoMs = furia ? 560 : 740; this.duracionRayoMs = 460;
+        this.shakeActivado = false; this.seedZig = randInt(0, 1000);
+        SoundFX.lightningWarn();
+    }
+    actualizar(deltaMs) { this.tiempoMs += deltaMs; if (this.tiempoMs >= this.duracionAvisoMs) this.seedZig += 37; }
+    recienImpacto() { if (!this.shakeActivado && this.tiempoMs >= this.duracionAvisoMs) { this.shakeActivado = true; return true; } return false; }
+    estaDanando() { return this.tiempoMs >= this.duracionAvisoMs && this.tiempoMs <= this.duracionAvisoMs + 320; }
+    expirado() { return this.tiempoMs >= this.duracionAvisoMs + this.duracionRayoMs; }
+    impactaRectangulo(r) {
+        if (!this.estaDanando()) return false;
+        const px = r.x + r.w / 2, py = r.y + r.h / 2, vx = this.x2 - this.x1, vy = this.y2 - this.y1, len2 = vx * vx + vy * vy;
+        if (len2 < 1) return false;
+        const t = Math.max(0, Math.min(1, ((px - this.x1) * vx + (py - this.y1) * vy) / len2));
+        return Math.hypot(px - (this.x1 + t * vx), py - (this.y1 + t * vy)) <= 28;
+    }
+    dibujar(ctx) {
+        const sueloY = 530, gx = Math.trunc(this.x1 + (this.x2 - this.x1) * (this.y2 !== this.y1 ? (sueloY - this.y1) / (this.y2 - this.y1) : 1));
+        if (this.tiempoMs < this.duracionAvisoMs) {
+            const f = Math.floor(this.tiempoMs / 65) % 2 === 0;
+            drawLine(ctx, this.x1, this.y1, this.x2, this.y2, f ? rgba(255, 65, 65, 190) : "#ffff00", 3);
+            strokeEllipse(ctx, gx - 28, sueloY - 12, 56, 24, f ? "#ff0000" : "#ffff00", 2);
+            strokeEllipse(ctx, gx - 16, sueloY - 7, 32, 14, "#ff4500", 1.5);
+            fillEllipse(ctx, this.x1 - 10, 4, 20, 20, f ? "#ffff00" : "#dc143c");
+            return;
+        }
+        const segs = 9, vx = this.x2 - this.x1, vy = this.y2 - this.y1, len = Math.hypot(vx, vy) || 1;
+        const pX = -vy / len, pY = vx / len, pts = [];
+        for (let i = 0; i <= segs; i++) {
+            const j = i > 0 && i < segs ? ((this.seedZig + i * 73) % 41) - 20 : 0;
+            pts.push([this.x1 + vx * (i / segs) + pX * j, this.y1 + vy * (i / segs) + pY * j]);
+        }
+        const trace = (col, lw) => {
+            ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
+            ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+            ctx.stroke();
+        };
+        trace(rgba(0, 210, 255, 115), 28); trace(rgba(135, 245, 255, 210), 13); trace("#ffffff", 5);
+        fillEllipse(ctx, gx - 48, sueloY - 22, 96, 44, rgba(70, 210, 255, 72));
+        fillEllipse(ctx, gx - 24, sueloY - 11, 48, 22, "#00ffff");
+        fillEllipse(ctx, gx - 12, sueloY - 6, 24, 12, "#ffffff");
+    }
+}
+
+class ExplosionJefe {
+    constructor(tipo, drawX, drawY, w, h) {
+        this.tipoJefe = tipo; this.x = drawX; this.y = drawY; this.ancho = w; this.alto = h;
+        this.tiempoMs = 0; this.climaxDisparado = false; this.seedArco = randInt(0, 1000);
+        this.estallidos = []; this.particulas = [];
+        this.tiempoClimaxMs = tipo === 0 ? 1850 : 2550;
+        this.duracionTotalMs = tipo === 0 ? 2600 : 3600;
+        const n = tipo === 0 ? 11 : 16;
+        for (let i = 0; i < n; i++) {
+            this.estallidos.push({
+                relX: (tipo === 0 ? 0.18 : 0.12) + Math.random() * (tipo === 0 ? 0.65 : 0.76),
+                relY: (tipo === 0 ? 0.15 : 0.18) + Math.random() * (tipo === 0 ? 0.68 : 0.64),
+                inicioMs: (tipo === 0 ? 80 : 70) + i * (tipo === 0 ? 145 : 135),
+                duracionMs: tipo === 0 ? 460 : 520,
+                radioMax: (tipo === 0 ? 30 : 36) + randInt(0, tipo === 0 ? 26 : 32),
+                estilo: tipo === 0 ? (i % 3 === 0 ? 1 : 0) : i % 3,
+                sacudio: false
+            });
+        }
+    }
+
+    agregarChispas(cx, cy, cant, vMin, vMax, esFinal) {
+        for (let i = 0; i < cant; i++) {
+            const ang = Math.random() * Math.PI * 2, vel = vMin + Math.random() * (vMax - vMin);
+            const vida = esFinal ? randInt(650, 1100) : randInt(380, 680);
+            this.particulas.push({
+                x: cx + randInt(-15, 16), y: cy + randInt(-15, 16),
+                vx: Math.cos(ang) * vel, vy: Math.sin(ang) * vel - (esFinal ? 1.8 : 0.8),
+                tam: esFinal ? randInt(4, 11) : randInt(3, 8), tipoColor: randInt(0, 4), vidaMs: vida, vidaMaxMs: vida
+            });
+        }
+    }
+
+    actualizar(deltaMs) {
+        this.tiempoMs += deltaMs; this.seedArco += 41;
+        let sh = 0; const cx = this.x + this.ancho * 0.5, cy = this.y + this.alto * 0.5;
+        for (const e of this.estallidos) {
+            if (!e.sacudio && this.tiempoMs >= e.inicioMs) {
+                e.sacudio = true; sh = 1; SoundFX.bossExplosionStep();
+                this.agregarChispas(this.x + this.ancho * e.relX, this.y + this.alto * e.relY, this.tipoJefe === 1 ? 8 : 6, 2.5, 7.5, false);
+            }
+        }
+        if (!this.climaxDisparado && this.tiempoMs >= this.tiempoClimaxMs) {
+            this.climaxDisparado = true; sh = 2; SoundFX.bossExplosionFinal();
+            this.agregarChispas(cx, cy, this.tipoJefe === 1 ? 56 : 42, 3.5, 13.5, true);
+        }
+        for (let i = this.particulas.length - 1; i >= 0; i--) {
+            const p = this.particulas[i];
+            p.x += p.vx; p.y += p.vy; p.vy += 0.24; p.vx *= 0.985; p.vidaMs -= deltaMs;
+            if (p.vidaMs <= 0) this.particulas.splice(i, 1);
+        }
+        return sh;
+    }
+
+    terminada() { return this.tiempoMs >= this.duracionTotalMs; }
+
+    dibujar(ctx, bmpJefe, wP, hP) {
+        const cx = this.x + this.ancho * 0.5, cy = this.y + this.alto * 0.5;
+        if (this.tiempoMs < this.tiempoClimaxMs) {
+            const pPre = this.tiempoMs / this.tiempoClimaxMs, amp = 3 + Math.trunc(pPre * 11);
+            const jx = Math.trunc(((this.seedArco % 5) - 2) * amp / 2), jy = Math.trunc(((Math.floor(this.seedArco / 3) % 5) - 2) * amp / 2);
+            const dx = Math.trunc(this.x) + jx, dy = Math.trunc(this.y) + jy;
+            if (bmpJefe) {
+                const cols = this.tipoJefe === 0 ? 4 : 3, filas = this.tipoJefe === 0 ? 2 : 1;
+                const fw = bmpJefe.width / cols, fh = bmpJefe.height / filas;
+                const fr = this.tipoJefe === 0 ? Math.floor(this.tiempoMs / 80) % 4 : Math.floor(this.tiempoMs / 90) % 3;
+                ctx.drawImage(bmpJefe, fr * fw, 0, fw, fh, dx, dy, this.ancho, this.alto);
+            }
+            if (Math.floor(this.tiempoMs / 55) % 2 === 0) {
+                fillEllipse(ctx, dx + 12, dy + 12, this.ancho - 24, this.alto - 24, this.tipoJefe === 0 ? rgba(80, 235, 255, 55 + pPre * 115) : rgba(255, 220, 120, 55 + pPre * 115));
+            }
+            const colA = this.tipoJefe === 0 ? "#00ffff" : rgba(255, 90, 220, 240);
+            for (let a = 0; a < (this.tipoJefe === 1 ? 5 : 4); a++) {
+                const ang = ((this.seedArco + a * 97) % 360) * 0.017453, xA = cx + jx, yA = cy + jy;
+                const xM = xA + Math.cos(ang) * (this.ancho * 0.28) + (((this.seedArco + a * 29) % 21) - 10);
+                const yM = yA + Math.sin(ang) * (this.alto * 0.28) + (((this.seedArco + a * 43) % 21) - 10);
+                const xB = xA + Math.cos(ang + 0.22) * (this.ancho * 0.56), yB = yA + Math.sin(ang + 0.22) * (this.alto * 0.56);
+                drawLine(ctx, xA, yA, xM, yM, colA, 3); drawLine(ctx, xM, yM, xB, yB, colA, 3);
+                drawLine(ctx, xA, yA, xM, yM, "#fff", 1.5); drawLine(ctx, xM, yM, xB, yB, "#fff", 1.5);
+            }
+            const iniI = this.tiempoClimaxMs - 650;
+            if (this.tiempoMs >= iniI) {
+                const pI = Math.min(1, (this.tiempoMs - iniI) / 650), rC = Math.trunc((1 - pI) * (this.ancho * 0.72)) + 16;
+                strokeEllipse(ctx, cx - rC, cy - rC, rC * 2, rC * 2, this.tipoJefe === 0 ? rgba(0, 240, 255, 230) : rgba(255, 215, 60, 240), 4);
+                const nR = this.tipoJefe === 1 ? 10 : 6, lR = pI * (this.tipoJefe === 1 ? 260 : 170);
+                for (let r = 0; r < nR; r++) {
+                    const ang = pI * 1.4 + r * ((Math.PI * 2) / nR);
+                    drawLine(ctx, cx, cy, cx + Math.cos(ang) * lR, cy + Math.sin(ang) * lR, rgba(255, 255, 220, pI * 235), 4 + pI * 5);
+                }
+                const rN = 10 + Math.trunc(pI * (this.tipoJefe === 1 ? 58 : 40));
+                fillEllipse(ctx, cx - rN, cy - rN, rN * 2, rN * 2, rgba(255, 255, 255, pI * 245));
+            }
+        }
+        for (const e of this.estallidos) {
+            const dt = this.tiempoMs - e.inicioMs;
+            if (dt < 0 || dt > e.duracionMs) continue;
+            const p = dt / e.duracionMs, ex = this.x + this.ancho * e.relX, ey = this.y + this.alto * e.relY;
+            const rad = 8 + Math.trunc(Math.sin(p * Math.PI) * e.radioMax), a = (1 - p) * 240;
+            const c1 = e.estilo === 1 ? rgba(0, 210, 255, a) : (e.estilo === 2 ? rgba(230, 45, 195, a) : rgba(255, 95, 15, a));
+            const c2 = e.estilo === 1 ? rgba(210, 255, 255, a) : (e.estilo === 2 ? rgba(255, 210, 255, a) : rgba(255, 235, 70, a));
+            fillEllipse(ctx, ex - rad, ey - rad, rad * 2, rad * 2, c1);
+            fillEllipse(ctx, ex - rad * 0.6, ey - rad * 0.6, rad * 1.2, rad * 1.2, c2);
+            if (p < 0.35) fillEllipse(ctx, ex - rad / 3, ey - rad / 3, (rad * 2) / 3, (rad * 2) / 3, "#fff");
+            const rR = 10 + p * (e.radioMax * 1.65);
+            strokeEllipse(ctx, ex - rR, ey - rR, rR * 2, rR * 2, rgba(255, 240, 160, a), 2);
+        }
+        if (this.tiempoMs >= this.tiempoClimaxMs) {
+            const pP = Math.min(1, (this.tiempoMs - this.tiempoClimaxMs) / (this.duracionTotalMs - this.tiempoClimaxMs));
+            if (pP < 0.42) fillRect(ctx, 0, 0, wP, hP, this.tipoJefe === 1 ? rgba(255, 252, 235, (1 - pP / 0.42) * 235) : rgba(190, 248, 255, (1 - pP / 0.42) * 165));
+            const rB = 24 + Math.trunc(pP * (this.tipoJefe === 1 ? 260 : 170)), aB = (1 - pP) * 220;
+            fillEllipse(ctx, cx - rB, cy - rB, rB * 2, rB * 2, this.tipoJefe === 1 ? rgba(255, 190, 40, aB) : rgba(0, 200, 255, aB));
+            fillEllipse(ctx, cx - rB * 0.55, cy - rB * 0.55, rB * 1.1, rB * 1.1, this.tipoJefe === 1 ? rgba(255, 255, 220, aB + 20) : rgba(220, 255, 255, aB + 20));
+            const maxO = this.tipoJefe === 1 ? 560 : 340, rO1 = 20 + pP * maxO, rO2 = 10 + pP * maxO * 0.78, aO = (1 - pP) * 255;
+            strokeEllipse(ctx, cx - rO1, cy - rO1 * 0.72, rO1 * 2, rO1 * 1.44, this.tipoJefe === 1 ? rgba(255, 215, 45, aO) : rgba(0, 245, 255, aO), 6 * (1 - pP * 0.6));
+            strokeEllipse(ctx, cx - rO2, cy - rO2 * 0.72, rO2 * 2, rO2 * 1.44, this.tipoJefe === 1 ? rgba(90, 255, 200, aO) : rgba(255, 225, 80, aO), 3.5);
+        }
+        for (const p of this.particulas) {
+            const a = (p.vidaMs / p.vidaMaxMs) * 255;
+            const col = p.tipoColor === 0 ? rgba(255, 205, 40, a) : (p.tipoColor === 1 ? rgba(55, 240, 255, a) : (p.tipoColor === 2 ? rgba(110, 120, 130, a) : rgba(255, 255, 240, a)));
+            fillRect(ctx, p.x - p.tam / 2, p.y - p.tam / 2, p.tam, p.tam, col);
+        }
+    }
+}
+
+class MenuJuego {
+    constructor() {
+        this.opcionSeleccionada = 0;
+        this.botones = [
+            { x: 390, y: 265, w: 300, h: 74 },
+            { x: 390, y: 360, w: 300, h: 74 },
+            { x: 390, y: 455, w: 300, h: 74 }
+        ];
+    }
+    verificarClick(x, y) {
+        for (let i = 0; i < 3; i++) if (pointInRect(x, y, this.botones[i])) { this.opcionSeleccionada = i; return i; }
+        return -1;
+    }
+    actualizarHover(x, y) {
+        for (let i = 0; i < 3; i++) if (pointInRect(x, y, this.botones[i])) { this.opcionSeleccionada = i; return; }
+    }
+    moverSeleccion(t) { if (t === "W") this.opcionSeleccionada = (this.opcionSeleccionada + 2) % 3; if (t === "S") this.opcionSeleccionada = (this.opcionSeleccionada + 1) % 3; }
+    dibujar(ctx, menuBg, btnIni, btnInst, btnPunt, w, h) {
+        if (menuBg) ctx.drawImage(menuBg, 0, 0, w, h);
+        const imgs = [btnIni, btnInst, btnPunt];
+        for (let i = 0; i < 3; i++) {
+            const b = this.botones[i], sel = i === this.opcionSeleccionada, pad = sel ? 6 : 0;
+            if (sel) {
+                fillRect(ctx, b.x - pad - 4, b.y - pad - 4, b.w + (pad + 4) * 2, b.h + (pad + 4) * 2, rgba(0, 230, 255, 45));
+                strokeRect(ctx, b.x - pad - 3, b.y - pad - 3, b.w + (pad + 3) * 2, b.h + (pad + 3) * 2, "#ffd700", 3);
+            }
+            if (imgs[i]) ctx.drawImage(imgs[i], b.x - pad, b.y - pad, b.w + pad * 2, b.h + pad * 2);
+        }
+    }
+}
