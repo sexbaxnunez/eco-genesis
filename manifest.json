@@ -1,9 +1,0 @@
-{
-  "name": "Eco-Genesis - Viaje entre Mundos",
-  "short_name": "Eco-Genesis",
-  "start_url": "./index.html",
-  "display": "fullscreen",
-  "orientation": "landscape",
-  "background_color": "#040810",
-  "theme_color": "#040810"
-}
